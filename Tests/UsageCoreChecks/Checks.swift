@@ -72,6 +72,8 @@ struct UsageCoreChecks {
         } catch let error as ProviderError {
             guard case .codexProtocol = error else { throw error }
         }
+        try await runHelmcodeChecks()
+        await runHelmcodeLifecycleChecks()
         print("Passed: Codex quota/reset decoding; unconfirmed reset blocked; Copilot billing aggregation and quota percentage decoding.")
 
         if CommandLine.arguments.contains("--live-codex") {

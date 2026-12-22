@@ -163,32 +163,72 @@ struct MenuContentView: View {
             HStack {
                 Text("Helmcode").font(.subheadline.weight(.semibold))
                 Spacer()
-                Button("Refresh") { Task { await model.refreshHelmcode() } }.buttonStyle(.link)
-            }
-            if let report = model.helmcodeReport {
-                ForEach(report.models) { item in
-                    HStack {
-                        Text(item.name)
-                        Spacer()
-                        if case .unlimited = item.usage {
-                            Text("Flat rate").font(.caption).foregroundStyle(.secondary)
-                        } else if case .quota(let percent, let reset) = item.usage {
-                            HStack {
-                                Text("\(Int(percent.rounded()))% remaining").monospacedDigit()
-                                if let reset = reset { Text(countdown(to: reset)).foregroundStyle(.secondary) }
-                            }.font(.caption)
-                        }
-                    }.font(.caption)
+                if model.helmcodeConnection == .connected {
+                    Button("Refresh") { Task { await model.refreshHelmcode() } }.buttonStyle(.link)
+                        .disabled(model.helmcodeSigningOut)
                 }
-                Text("Updated \(report.fetchedAt.formatted(date: .omitted, time: .shortened))")
-                    .font(.caption2).foregroundStyle(.tertiary)
-            } else if let error = model.helmcodeError {
-                Text(error).font(.caption).foregroundStyle(.red)
-            } else {
-                Text(model.helmcodeLoading ? "Reading Helmcode usage…" : "No usage data yet")
+                if model.helmcodeConnection != .signedOut {
+                    Button("Sign out") { Task { await model.signOutHelmcode() } }.buttonStyle(.link)
+                        .disabled(model.helmcodeSigningOut)
+                }
+            }
+            switch model.helmcodeConnection {
+            case .signedOut:
+                Text("Sign in with your Helmcode account in a secure window. No API key is used.")
                     .font(.caption).foregroundStyle(.secondary)
+                Button("Sign in to Helmcode") { model.signInHelmcode() }.disabled(model.helmcodeSigningOut)
+            case .reconnectRequired:
+                Text(model.helmcodeError ?? "Helmcode session expired.").font(.caption).foregroundStyle(.orange)
+                Button("Reconnect Helmcode") { model.signInHelmcode() }.disabled(model.helmcodeSigningOut)
+            case .connected:
+                if let report = model.helmcodeReport {
+                    if report.models.isEmpty {
+                        Text("No active Helmcode quota for this account.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(report.models) { item in helmcodeRow(item) }
+                    Text("Updated \(report.fetchedAt.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                } else {
+                    Text(model.helmcodeLoading ? "Reading Helmcode usage…" : "No usage data yet")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let error = model.helmcodeError { Text(error).font(.caption2).foregroundStyle(.red) }
+            }
+            Text("Uses Helmcode's private web quota endpoint; it may change without notice.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func helmcodeRow(_ item: HelmcodeModelStatus) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack {
+                Text(item.name).lineLimit(1)
+                Spacer()
+                Text("\(item.quota.remainingPercent.formatted(.number.precision(.fractionLength(1))))% remaining").monospacedDigit()
+            }.font(.caption)
+            Text(helmcodeDetail(item)).font(.caption2).foregroundStyle(.secondary)
+            switch item.reset {
+            case .none: EmptyView()
+            case .approximateMonthlyReset(let date):
+                Text("Monthly reset ≈ \(date.formatted(date: .abbreviated, time: .omitted)) UTC (estimated)")
+                    .font(.caption2).foregroundStyle(.secondary)
+            case .packExpiry(let date):
+                Text("Pack expires \(date.formatted(date: .abbreviated, time: .omitted)) · does not reset")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func helmcodeDetail(_ item: HelmcodeModelStatus) -> String {
+        let quota = item.quota
+        let unit = item.unit.map { " \($0.replacingOccurrences(of: "_", with: " "))" } ?? ""
+        let used = quota.used.map { "\(tokens($0)) used · " } ?? ""
+        return "\(used)\(tokens(quota.remaining)) of \(tokens(quota.total)) left\(unit)\(item.fundedBy == "pack" ? " · prepaid pack" : "")"
+    }
+
+    private func tokens(_ value: Double) -> String {
+        value.formatted(.number.notation(.compactName).precision(.fractionLength(0...2)))
     }
 
     private func isRedeemable(_ credit: CodexResetCredit) -> Bool {

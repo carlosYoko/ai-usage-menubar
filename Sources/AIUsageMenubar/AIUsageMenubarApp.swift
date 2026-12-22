@@ -62,9 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appendIcon("CopilotLogo", to: title)
         title.append(NSAttributedString(string: " \(model.copilotMenuBarText ?? (model.copilotLoading ? "M…" : "M—"))", attributes: attributes))
         
-        if model.helmcodeMenuBarText != nil {
-            appendIcon("HelmcodeLogo", to: title)
-            title.append(NSAttributedString(string: " \(model.helmcodeMenuBarText ?? (model.helmcodeLoading ? "…" : "—"))", attributes: attributes))
+        if let helmcodeText = model.helmcodeMenuBarText {
+            title.append(NSAttributedString(string: "  \(helmcodeText)", attributes: attributes))
         }
         
         button.attributedTitle = title

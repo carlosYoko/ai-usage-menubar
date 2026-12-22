@@ -260,30 +260,6 @@ public final class CodexAppServerClient: @unchecked Sendable {
     }
 }
 
-public final class HelmcodeClient: @unchecked Sendable {
-    private let apiKey: String
-    private let session: URLSession
-    private let endpoint = URL(string: "https://api.helmcode.com/v1/usage")! // <--- CAMBIAR POR EL REAL
-
-    public init(apiKey: String, session: URLSession = .shared) {
-        self.apiKey = apiKey
-        self.session = session
-    }
-
-    public func fetchUsage() async throws -> HelmcodeUsageReport {
-        var request = URLRequest(url: endpoint)
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw ProviderError.malformedResponse
-        }
-        
-        return try HelmcodeUsageReport.parse(data)
-    }
-}
-
 private struct JSONLineReader {
     let handle: FileHandle
     var buffer = Data()

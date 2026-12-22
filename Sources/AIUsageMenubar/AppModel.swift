@@ -32,9 +32,6 @@ final class AppModel: ObservableObject {
     @Published var githubConnected = false
     @Published var githubUsesCLI = false
     @Published var githubMessage: String?
-    @Published var helmcodeReport: HelmcodeUsageReport?
-    @Published var helmcodeError: String?
-    @Published var helmcodeLoading = false
     @Published var launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
     @Published var launchAtLoginMessage: String?
     @Published private var countdownNow = Date.now
@@ -42,7 +39,9 @@ final class AppModel: ObservableObject {
     private let codex = CodexAppServerClient()
     private let githubCLI = GitHubCLIAuthClient()
     private let github = GitHubCopilotClient()
-    private let helmcode = HelmcodeClient(apiKey: ProcessInfo.processInfo.environment["HELMCODE_API_KEY"] ?? "")
+    private let helmcodeWeb = HelmcodeWebSession()
+    private let helmcodeCoordinator: HelmcodeCoordinator
+    private static let helmcodePollInterval: Duration = .seconds(15 * 60)
     private let tokenStore = GitHubTokenStore()
     private var token: String?
     private var githubHidden = UserDefaults.standard.bool(forKey: "github.hiddenInApp")
@@ -56,7 +55,23 @@ final class AppModel: ObservableObject {
         }
     }
 
+    var helmcodeReport: HelmcodeUsageReport? { helmcodeCoordinator.report }
+    var helmcodeError: String? { helmcodeCoordinator.error }
+    var helmcodeLoading: Bool { helmcodeCoordinator.isLoading }
+    var helmcodeConnection: HelmcodeConnection { helmcodeCoordinator.connection }
+    var helmcodeSigningOut: Bool { helmcodeCoordinator.isSigningOut }
+
     init() {
+        helmcodeCoordinator = HelmcodeCoordinator(
+            session: helmcodeWeb, fetcher: HelmcodeClient(),
+            wasConnected: UserDefaults.standard.bool(forKey: "helmcode.wasConnected"),
+            persistWasConnected: { UserDefaults.standard.set($0, forKey: "helmcode.wasConnected") })
+        helmcodeCoordinator.onChange = { [weak self] in self?.objectWillChange.send() }
+        helmcodeCoordinator.onLoginCompleted = { [weak self] in self?.helmcodeWeb.endLogin() }
+        helmcodeWeb.onLoginSignal = { [weak self] attempt in
+            Task { @MainActor [weak self] in await self?.handleHelmcodeLoginSignal(attempt) }
+        }
+        helmcodeWeb.onLoginWindowClosed = { [weak self] in self?.helmcodeCoordinator.cancelLoginAttempt() }
         if let data = UserDefaults.standard.data(forKey: "codex.pendingReset") {
             pendingReset = try? JSONDecoder().decode(PendingResetAttempt.self, from: data)
         }
@@ -80,8 +95,16 @@ final class AppModel: ObservableObject {
                     minutesSinceRefresh = 0
                     await refreshCodex()
                     await refreshCopilot()
-                    await refreshHelmcode()
                 }
+            }
+        }
+        // Helmcode has its own 15-minute poll so a slow Codex/GitHub refresh never delays or doubles it, and the
+        // private endpoint is never polled while signed out or while the session is known to be dead.
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.helmcodePollInterval)
+                guard !Task.isCancelled, let self else { return }
+                if self.helmcodeConnection == .connected { await self.refreshHelmcode() }
             }
         }
     }
@@ -111,17 +134,9 @@ final class AppModel: ObservableObject {
     }
 
     var helmcodeMenuBarText: String? {
-        guard let report = helmcodeReport else { return nil }
-        // If all are unlimited, just show "H"
-        if report.models.allSatisfy({ if case .unlimited = $0.usage { return true }; return false }) {
-            return "H"
-        }
-        // If there is a quota, show the first one's percentage
-        if let limited = report.models.first(where: { if case .quota = $0.usage { return true }; return false }),
-           case .quota(let percent, _) = limited.usage {
-            return "H \(Int(percent.rounded()))%"
-        }
-        return "H—"
+        if helmcodeConnection == .reconnectRequired { return "H!" }
+        guard let percent = helmcodeReport?.lowestRemainingPercent else { return nil }   // empty reports show nothing
+        return "H \(Int(percent.rounded()))%"
     }
 
     func requestReset(_ credit: CodexResetCredit) {
@@ -163,17 +178,28 @@ final class AppModel: ObservableObject {
         catch { codexError = error.localizedDescription }
     }
 
-    func refreshHelmcode() async {
-        guard !helmcodeLoading else { return }
-        helmcodeLoading = true
-        helmcodeError = nil
-        defer { helmcodeLoading = false }
-        do {
-            helmcodeReport = try await helmcode.fetchUsage()
-        } catch {
-            helmcodeError = error.localizedDescription
+    /// Reads the web-login cookies and queries the quota endpoint. Does nothing network-wise when signed out.
+    @discardableResult
+    func refreshHelmcode() async -> Bool { await helmcodeCoordinator.refresh() }
+
+    func signInHelmcode() {
+        if helmcodeCoordinator.hasActiveLoginAttempt, helmcodeWeb.isLoginWindowVisible {
+            helmcodeWeb.focusLogin()
+            return
+        }
+        guard let attempt = helmcodeCoordinator.beginLoginAttempt() else { return }   // nil while signing out
+        helmcodeWeb.presentLogin(attempt: attempt)
+    }
+
+    /// A cookie change or finished page in the login window. Retries briefly only if a refresh holds the slot.
+    private func handleHelmcodeLoginSignal(_ attempt: Int) async {
+        for _ in 0..<5 {
+            guard await helmcodeCoordinator.completeLogin(attempt: attempt) == .busy else { return }
+            try? await Task.sleep(for: .seconds(2))
         }
     }
+
+    func signOutHelmcode() async { await helmcodeCoordinator.signOut() }
 
     func refreshCopilot() async {
         guard !copilotLoading else { return }
